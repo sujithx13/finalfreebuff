@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 
-export type InstallTarget = 'codex' | 'claude';
+export type InstallTarget = 'codex' | 'claude' | 'opencode';
 
 export interface InstallPlan {
   target: InstallTarget;
@@ -77,6 +77,18 @@ export function claudeConfigJson(): string {
   return JSON.stringify({ freebuff: { type: 'stdio', command, args, env: {}, timeout: 3_600_000 } }, null, 2);
 }
 
+export function opencodeConfigJson(options?: { pty?: boolean }): string {
+  const { command, args } = executableCommand();
+  const entry: Record<string, unknown> = {
+    type: 'local',
+    command: [command, ...args],
+  };
+  if (options?.pty) {
+    entry.environment = { FREEBUFF_MCP_CLI_MODE: 'pty' };
+  }
+  return JSON.stringify({ freebuff: entry }, null, 2);
+}
+
 export function codexConfigPath(): string {
   return path.join(os.homedir(), '.codex', 'config.toml');
 }
@@ -85,6 +97,14 @@ export function claudeConfigPaths(): { user: string; project: string } {
   return {
     user: path.join(os.homedir(), '.claude.json'),
     project: path.join(process.cwd(), '.mcp.json'),
+  };
+}
+
+export function opencodeConfigPaths(): { user: string; project: string } {
+  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  return {
+    user: path.join(xdgConfig, 'opencode', 'opencode.jsonc'),
+    project: path.join(process.cwd(), 'opencode.jsonc'),
   };
 }
 
@@ -97,6 +117,12 @@ export function planClaudeInstall(scope: 'user' | 'project'): InstallPlan {
   const paths = claudeConfigPaths();
   const configPath = scope === 'project' ? paths.project : paths.user;
   return { target: 'claude', display: claudeConfigJson(), configPath, canWrite: true };
+}
+
+export function planOpenCodeInstall(scope: 'user' | 'project', options?: { pty?: boolean }): InstallPlan {
+  const paths = opencodeConfigPaths();
+  const configPath = scope === 'project' ? paths.project : paths.user;
+  return { target: 'opencode', display: opencodeConfigJson(options), configPath, canWrite: true };
 }
 
 /**
@@ -142,6 +168,41 @@ export async function writeClaudeConfig(plan: InstallPlan): Promise<{ written: b
   }
   mcpServers.freebuff = parsed.freebuff;
   existing.mcpServers = mcpServers;
+  await atomicWriteFile(plan.configPath, `${JSON.stringify(existing, null, 2)}\n`);
+  return { written: true, message: `Added the freebuff MCP server to ${plan.configPath}.` };
+}
+
+/**
+ * Merge the OpenCode MCP server into an existing JSON config under
+ * `mcp.servers.freebuff` without corrupting unknown keys. Refuses to overwrite
+ * malformed JSON/JSONC (including files with comments) or a differing entry.
+ */
+export async function writeOpenCodeConfig(plan: InstallPlan): Promise<{ written: boolean; message: string }> {
+  let existing: Record<string, unknown> = {};
+  let hadFile = false;
+  try {
+    const raw = await fs.readFile(plan.configPath, 'utf8');
+    hadFile = true;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { written: false, message: `Refusing to overwrite the malformed JSON in ${plan.configPath}; fix or remove it first. No changes made.` };
+    }
+    existing = parsed as Record<string, unknown>;
+  } catch (error) {
+    if (hadFile) return { written: false, message: `Refusing to overwrite ${plan.configPath} (${error instanceof Error ? error.message : 'parse error'}); add the entry manually or fix the file first. No changes made.` };
+  }
+  const mcp = (existing.mcp && typeof existing.mcp === 'object' && !Array.isArray(existing.mcp) ? existing.mcp : {}) as Record<string, unknown>;
+  const servers = (mcp.servers && typeof mcp.servers === 'object' && !Array.isArray(mcp.servers) ? mcp.servers : {}) as Record<string, unknown>;
+  const parsed = JSON.parse(plan.display) as Record<string, unknown>;
+  if (servers.freebuff) {
+    const current = JSON.stringify(servers.freebuff);
+    const next = JSON.stringify(parsed.freebuff);
+    if (current === next) return { written: false, message: `The freebuff entry in ${plan.configPath} already matches; no changes made.` };
+    return { written: false, message: `A differing freebuff entry exists in ${plan.configPath}; update it manually or remove it first. No changes made.` };
+  }
+  servers.freebuff = parsed.freebuff;
+  mcp.servers = servers;
+  existing.mcp = mcp;
   await atomicWriteFile(plan.configPath, `${JSON.stringify(existing, null, 2)}\n`);
   return { written: true, message: `Added the freebuff MCP server to ${plan.configPath}.` };
 }

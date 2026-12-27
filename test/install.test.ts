@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installCodex } from '../src/install/codex.js';
 import { installClaude } from '../src/install/claude.js';
-import { codexConfigPath, claudeConfigPaths, tomlQuote } from '../src/install/common.js';
+import { installOpenCode } from '../src/install/opencode.js';
+import { codexConfigPath, claudeConfigPaths, opencodeConfigPaths, tomlQuote } from '../src/install/common.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -163,6 +164,80 @@ test('claude installer: write refuses malformed JSON instead of overwriting it',
     assert.equal(await fs.readFile(user, 'utf8'), '{not json', 'malformed file untouched');
   } finally {
     (os as unknown as { homedir: () => string }).homedir = originalHome;
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('opencode installer: printed output includes opencode mcp add and mcp.servers JSON', async () => {
+  const output = await installOpenCode(false, { scope: 'user' });
+  assert.match(output, /opencode mcp add --global freebuff/);
+  assert.match(output, /"type": "local"/);
+  assert.match(output, /mcp\.servers/);
+  assert.doesNotMatch(output, /FREEBUFF_MCP_CLI_MODE/);
+});
+
+test('opencode installer: --pty adds FREEBUFF_MCP_CLI_MODE=pty to output', async () => {
+  const output = await installOpenCode(false, { scope: 'project', pty: true });
+  assert.match(output, /--env FREEBUFF_MCP_CLI_MODE=pty/);
+  assert.doesNotMatch(output, /--global/);
+  assert.match(output, /"FREEBUFF_MCP_CLI_MODE": "pty"/);
+});
+
+test('opencode installer: user-scope write merges into existing config without data loss', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'freebuff-opencode-'));
+  const originalXdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = dir;
+  try {
+    const { user } = opencodeConfigPaths();
+    await fs.mkdir(path.dirname(user), { recursive: true });
+    await fs.writeFile(user, JSON.stringify({ model: 'opencode/deepseek-v4.1-flash-free', mcp: { servers: { other: { type: 'local', command: ['other'] } } } }), 'utf8');
+    const message = await installOpenCode(true, { scope: 'user', pty: true });
+    assert.match(message, /Added the freebuff MCP server/);
+    const parsed = JSON.parse(await fs.readFile(user, 'utf8')) as { model?: string; mcp: { servers: Record<string, { environment?: Record<string, string> }> } };
+    assert.equal(parsed.model, 'opencode/deepseek-v4.1-flash-free', 'unrelated keys preserved');
+    assert.ok(parsed.mcp.servers.other, 'other MCP servers preserved');
+    assert.equal(parsed.mcp.servers.freebuff?.environment?.FREEBUFF_MCP_CLI_MODE, 'pty', 'pty env persisted');
+  } finally {
+    if (originalXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = originalXdg;
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('opencode installer: write refuses to clobber a differing freebuff entry', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'freebuff-opencode-'));
+  const originalXdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = dir;
+  try {
+    const { user } = opencodeConfigPaths();
+    await fs.mkdir(path.dirname(user), { recursive: true });
+    await fs.writeFile(user, JSON.stringify({ mcp: { servers: { freebuff: { type: 'local', command: ['someone-else'] } } } }), 'utf8');
+    const message = await installOpenCode(true, { scope: 'user' });
+    assert.match(message, /differing|no changes/);
+    const parsed = JSON.parse(await fs.readFile(user, 'utf8')) as { mcp: { servers: Record<string, { command: string[] }> } };
+    assert.deepEqual(parsed.mcp.servers.freebuff?.command, ['someone-else'], 'existing entry untouched');
+  } finally {
+    if (originalXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = originalXdg;
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('opencode installer: write refuses commented/malformed JSONC instead of stripping comments', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'freebuff-opencode-bad-'));
+  const originalXdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = dir;
+  try {
+    const { user } = opencodeConfigPaths();
+    await fs.mkdir(path.dirname(user), { recursive: true });
+    const raw = '{\n  // keep my comment\n  "model": "test"\n}\n';
+    await fs.writeFile(user, raw, 'utf8');
+    const message = await installOpenCode(true, { scope: 'user' });
+    assert.match(message, /Refusing|manually/);
+    assert.equal(await fs.readFile(user, 'utf8'), raw, 'commented file untouched');
+  } finally {
+    if (originalXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = originalXdg;
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

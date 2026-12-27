@@ -34,6 +34,12 @@ Claude Code setup prints its instructions.
 freebuff-mcp install claude
 ```
 
+OpenCode setup prints its instructions (add `--pty` on headless Linux without Freebuff Desktop; see [docs/opencode.md](docs/opencode.md)).
+
+```sh
+freebuff-mcp install opencode
+```
+
 The automatic write option adds the entry to your app settings. It preserves other settings. It refuses to replace a different Freebuff entry.
 
 ## What you can ask it to do

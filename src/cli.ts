@@ -4,10 +4,11 @@ import { runStdioV2 } from './mcp-v2.js';
 import { runAcp } from './acp.js';
 import { installCodex } from './install/codex.js';
 import { installClaude } from './install/claude.js';
+import { installOpenCode } from './install/opencode.js';
 import { findFreebuffCli } from './pty.js';
 import { DesktopBackend } from './backends/desktop-backend.js';
 import { CliBackend } from './backends/cli-backend.js';
-import { anyBackendCapability, nodePtyVersion } from './diagnostics.js';
+import { anyBackendCapability, nodePtyVersion, selectDoctorBackend, type DoctorBackendSummary } from './diagnostics.js';
 import { VERSION } from './version.js';
 import { runMonitorCli } from './monitor/client.js';
 
@@ -22,6 +23,7 @@ Usage:
   freebuff-mcp doctor [--json]    Print structured diagnostics (add --json for machine output)
   freebuff-mcp install [codex] [--write]      Configure Codex (default target)
   freebuff-mcp install claude [--write] [--project]   Configure Claude Code
+  freebuff-mcp install opencode [--write] [--project] [--pty]   Configure OpenCode
   freebuff-mcp version            Print the package version
 
 Environment:
@@ -63,7 +65,8 @@ async function collectDoctor(): Promise<DoctorReport> {
   let eventStreamState = 'unavailable';
   let lastEventAt: string | undefined;
   let handoffReport: DoctorReport['handoff'];
-  const backend: DoctorReport['backend'] = { kind: 'none', connection: 'unavailable', authorization: 'none', liveProgress: 'unavailable', notes: [] };
+  let desktopSummary: DoctorBackendSummary | null = null;
+  let cliSummary: DoctorBackendSummary | null = null;
   // Store the full Desktop probe capabilities for accurate capability reporting
   let desktopCaps: Awaited<ReturnType<DesktopBackend['probe']>> | null = null;
 
@@ -86,11 +89,13 @@ async function collectDoctor(): Promise<DoctorReport> {
     desktopApiCompatible = desktopDetected;
     eventStreamState = caps.liveProgress;
     lastEventAt = caps.lastEventAt;
-    backend.kind = 'desktop';
-    backend.connection = caps.connection;
-    backend.authorization = caps.authorization;
-    backend.liveProgress = caps.liveProgress;
-    backend.notes = caps.notes;
+    desktopSummary = {
+      kind: 'desktop',
+      connection: caps.connection,
+      authorization: caps.authorization,
+      liveProgress: caps.liveProgress,
+      notes: [...caps.notes],
+    };
     desktopCaps = caps; // Store full capabilities for accurate reporting
     desktop.dispose();
   } catch (error) {
@@ -103,17 +108,23 @@ async function collectDoctor(): Promise<DoctorReport> {
     try {
       const cli = new CliBackend();
       cliCaps = await cli.probe();
-      if (backend.kind === 'none') {
-        backend.kind = 'cli';
-        backend.connection = cliCaps.connection;
-        backend.authorization = cliCaps.authorization;
-        backend.liveProgress = cliCaps.liveProgress;
-        backend.notes = cliCaps.notes;
-      }
+      cliSummary = {
+        kind: 'cli',
+        connection: cliCaps.connection,
+        authorization: cliCaps.authorization,
+        liveProgress: cliCaps.liveProgress,
+        notes: [...cliCaps.notes],
+      };
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
     }
   }
+  const backend = selectDoctorBackend({
+    desktopDetected,
+    desktop: desktopSummary,
+    cli: cliSummary,
+    forceCliMode: process.env.FREEBUFF_MCP_CLI_MODE === 'pty',
+  });
   if (!cliPath && backend.kind === 'none') backend.notes.push('Install Freebuff Desktop or the Freebuff CLI to use this bridge.');
 
   console.error = originalError;
@@ -161,17 +172,21 @@ async function main(): Promise<void> {
     const target = flags.find((f) => !f.startsWith('--')) ?? 'codex';
     // An unknown target must fail loudly: silently falling through to Codex
     // would write configuration for the wrong product.
-    if (target !== 'codex' && target !== 'claude') {
-      console.error(`Unknown install target '${target}'. Expected 'codex' or 'claude'.\n\n${USAGE}`);
+    if (target !== 'codex' && target !== 'claude' && target !== 'opencode') {
+      console.error(`Unknown install target '${target}'. Expected 'codex', 'claude', or 'opencode'.\n\n${USAGE}`);
       process.exitCode = 2;
       return;
     }
     if (target === 'claude') {
       const scope = flags.includes('--project') ? 'project' : 'user';
       console.log(await installClaude(write, scope));
+    } else if (target === 'opencode') {
+      const scope = flags.includes('--project') ? 'project' : 'user';
+      const pty = flags.includes('--pty');
+      console.log(await installOpenCode(write, { scope, pty }));
     } else {
       console.log(await installCodex(write));
-      if (!write) console.error("Note: 'freebuff-mcp install' now targets Codex; use 'freebuff-mcp install claude' for Claude Code.");
+      if (!write) console.error("Note: 'freebuff-mcp install' now targets Codex; use 'freebuff-mcp install claude' for Claude Code or 'freebuff-mcp install opencode' for OpenCode.");
     }
     return;
   }
