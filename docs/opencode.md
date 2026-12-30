@@ -55,5 +55,10 @@ You are a dispatcher. You do NOT edit files directly.
 ## Headless Linux Notes
 
 - Make sure `freebuff login` has been completed interactively once.
+- Set `FREEBUFF_PROJECT_ROOT` to a dedicated writable workspace directory so CLI-mode sessions do not inherit an unrelated OpenCode working directory.
+- Set `FREEBUFF_MCP_MONITOR=1` in the MCP `environment` block if you want to watch live redacted progress in a second terminal pane with `freebuff-mcp monitor --verbose`.
+- Use absolute paths and instruct the worker to write its final result to a file (e.g. `<task>/out.md` or `<task>/out.json`) so the orchestrator can verify output deterministically.
+- Start OpenCode with `opencode --auto` for non-denied permission auto-approval (bare `opencode` does not accept `-m`; set `"model"` in `opencode.jsonc` or switch via `/model`).
+- Keep concurrency at **1 active CLI PTY session** on low-memory hosts. `resolveSessionId()` reuses an existing idle (`ready`) session when `sessionId`/`threadId` are omitted and matches `threadId` against `backendSessionId`, `backendHandleId`, and `session.id`.
 - CLI model and reasoning pickers require manual interaction inside `freebuff`; `set_model` and `set_reasoning` are reported as unavailable on the CLI backend.
 - When Freebuff reports a session end or rate limit, pause and wait for the quota window to reset rather than automating around quota gates.

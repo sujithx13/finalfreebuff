@@ -648,11 +648,21 @@ async function resolveSessionId(adapter: V2Adapter, args: { sessionId?: unknown;
   if (typeof args.threadId === 'string' && args.threadId) {
     // threadId may be a real backend identity — wrap it (never guess identity,
     // and never assign a session to a backend that does not own the id).
-    const existing = adapter.sessions.listSessions().find((s) => s.backendSessionId === args.threadId);
+    const existing = adapter.sessions.listSessions().find((s) =>
+      s.backendSessionId === args.threadId
+      || s.backendHandleId === args.threadId
+      || s.id === args.threadId,
+    );
     if (existing) return existing.id;
     const session = await adapter.sessions.registerExisting({ backendSessionId: assertSafeId(args.threadId), cwd: process.env.FREEBUFF_PROJECT_ROOT ?? process.cwd() });
     return session.id;
   }
+  // Prefer reusing an existing idle session before auto-creating a second PTY
+  // (avoids competing Freebuff CLI sessions on low-memory hosts).
+  const idle = adapter.sessions.listSessions()
+    .filter((s) => s.state === 'ready' && !s.activeTurnId)
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+  if (idle) return idle.id;
   // Auto-create a session against the primary backend.
   const created = await adapter.sessions.createSession({ cwd: process.env.FREEBUFF_PROJECT_ROOT ?? process.cwd() });
   return created.id;

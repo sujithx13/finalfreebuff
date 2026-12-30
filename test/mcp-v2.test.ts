@@ -455,3 +455,54 @@ test('freebuff_status returns structured capability data', async () => {
   const canonical = await toolOf(server, 'get_freebuff_status').handler({}, undefined);
   assert.deepEqual(canonical.structuredContent, legacy.structuredContent);
 });
+
+test('send_message reuses an idle session instead of spawning a second PTY when ids are omitted', async () => {
+  let creates = 0;
+  let sentTo: string | undefined;
+  const backend = {
+    kind: 'cli' as const,
+    probe: async () => ({ backend: 'cli' as const, connection: 'cli_ready' as const, authorization: 'write_authorized' as const, liveProgress: 'unavailable' as const, canCreateSession: true, canSendMessage: true, canStop: true, canResume: false, canSetModel: false, canSetReasoning: false, canListAttachments: false, notes: [] }),
+    createSession: async ({ cwd }: { cwd: string }) => {
+      creates += 1;
+      return { id: `handle-${creates}`, backend: 'cli' as const, backendSessionId: `conv-${creates}`, cwd };
+    },
+    sendMessage: async ({ session }: { session: { id: string } }) => {
+      sentTo = session.id;
+      return { state: 'completed' as const, result: { output: 'DONE' } };
+    },
+    dispose: () => undefined,
+  } as unknown as CompositeBackend;
+  const sessions = new SessionManager(backend as unknown as FreebuffBackend);
+  const server = createV2ServerFromAdapter({ backend, sessions, turns: new TurnManager(sessions) });
+  const ctx = { mcpReq: { _meta: {}, signal: new AbortController().signal, notify: async () => undefined } };
+  await toolOf(server, 'create_thread').handler({ cwd: '/tmp/work' }, ctx);
+  assert.equal(creates, 1);
+  const send = await toolOf(server, 'send_message').handler({ text: 'hello' }, ctx);
+  assert.equal(send.structuredContent?.ok, true);
+  assert.equal(creates, 1, 'should reuse existing idle session instead of creating a second one');
+  assert.equal(sentTo, 'handle-1');
+});
+
+test('send_message matches threadId against session id and backendHandleId before registering', async () => {
+  let registered = 0;
+  const backend = {
+    kind: 'cli' as const,
+    probe: async () => ({ backend: 'cli' as const, connection: 'cli_ready' as const, authorization: 'write_authorized' as const, liveProgress: 'unavailable' as const, canCreateSession: true, canSendMessage: true, canStop: true, canResume: false, canSetModel: false, canSetReasoning: false, canListAttachments: false, notes: [] }),
+    createSession: async ({ cwd }: { cwd: string }) => ({ id: 'handle-match', backend: 'cli' as const, backendSessionId: 'conv-match', cwd }),
+    resolveExisting: async () => {
+      registered += 1;
+      throw new Error('resolveExisting should not be called when an existing session matches');
+    },
+    sendMessage: async () => ({ state: 'completed' as const, result: { output: 'DONE' } }),
+    dispose: () => undefined,
+  } as unknown as CompositeBackend;
+  const sessions = new SessionManager(backend as unknown as FreebuffBackend);
+  const server = createV2ServerFromAdapter({ backend, sessions, turns: new TurnManager(sessions) });
+  const ctx = { mcpReq: { _meta: {}, signal: new AbortController().signal, notify: async () => undefined } };
+  const created = await toolOf(server, 'create_thread').handler({ cwd: '/tmp/work' }, ctx);
+  const sessionId = created.structuredContent?.sessionId as string;
+  const res = await toolOf(server, 'send_message').handler({ threadId: sessionId, text: 'reuse me' }, ctx);
+  assert.equal(res.structuredContent?.ok, true);
+  assert.equal(res.structuredContent?.sessionId, sessionId);
+  assert.equal(registered, 0);
+});
